@@ -1,4 +1,4 @@
-import type { ChannelId } from "../channels/plugins/types.js";
+import type { ChannelId, ChannelAccountSnapshot } from "../channels/plugins/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   DEFAULT_CHANNEL_CONNECT_GRACE_MS,
@@ -41,6 +41,15 @@ export type ChannelHealthMonitorDeps = {
   timing?: Partial<ChannelHealthTimingPolicy>;
   cooldownCycles?: number;
   maxRestartsPerHour?: number;
+  /**
+   * When multiple channels need restarting in the same check cycle,
+   * wait this many milliseconds (with jitter) between each restart.
+   * Prevents simultaneous reconnects from triggering upstream rate limits.
+   * Default: 3_000 (3s).
+   */
+  restartStaggerMs?: number;
+  /** Override Math.random for deterministic tests. */
+  random?: () => number;
   abortSignal?: AbortSignal;
 };
 
@@ -110,6 +119,17 @@ export function startChannelHealthMonitor(deps: ChannelHealthMonitorDeps): Chann
 
       const snapshot = channelManager.getRuntimeSnapshot();
 
+      // Collect channels that need restarting
+      type PendingRestart = {
+        channelId: ChannelId;
+        accountId: string;
+        key: string;
+        record: RestartRecord;
+        reason: string;
+        status: ChannelAccountSnapshot;
+      };
+      const pending: PendingRestart[] = [];
+
       for (const [channelId, accounts] of Object.entries(snapshot.channelAccounts)) {
         if (!accounts) {
           continue;
@@ -154,23 +174,44 @@ export function startChannelHealthMonitor(deps: ChannelHealthMonitorDeps): Chann
           }
 
           const reason = resolveChannelRestartReason(status, health);
+          pending.push({
+            channelId: channelId as ChannelId,
+            accountId,
+            key,
+            record,
+            reason,
+            status,
+          });
+        }
+      }
 
-          log.info?.(`[${channelId}:${accountId}] health-monitor: restarting (reason: ${reason})`);
+      // Restart with stagger to avoid simultaneous reconnects
+      const staggerMs = deps.restartStaggerMs ?? 3_000;
+      for (let i = 0; i < pending.length; i++) {
+        const { channelId, accountId, key, record, reason, status } = pending[i];
 
-          try {
-            if (status.running) {
-              await channelManager.stopChannel(channelId as ChannelId, accountId);
-            }
-            channelManager.resetRestartAttempts(channelId as ChannelId, accountId);
-            await channelManager.startChannel(channelId as ChannelId, accountId);
-            record.lastRestartAt = now;
-            record.restartsThisHour.push({ at: now });
-            restartRecords.set(key, record);
-          } catch (err) {
-            log.error?.(
-              `[${channelId}:${accountId}] health-monitor: restart failed: ${String(err)}`,
-            );
+        if (i > 0 && staggerMs > 0) {
+          const jitter = Math.random() * staggerMs;
+          const delay = Math.round(staggerMs * 0.5 + jitter * 0.5);
+          await sleepAbortable(delay, abortSignal);
+          if (stopped) {
+            return;
           }
+        }
+
+        log.info?.(`[${channelId}:${accountId}] health-monitor: restarting (reason: ${reason})`);
+
+        try {
+          if (status.running) {
+            await channelManager.stopChannel(channelId, accountId);
+          }
+          channelManager.resetRestartAttempts(channelId, accountId);
+          await channelManager.startChannel(channelId, accountId);
+          record.lastRestartAt = Date.now();
+          record.restartsThisHour.push({ at: Date.now() });
+          restartRecords.set(key, record);
+        } catch (err) {
+          log.error?.(`[${channelId}:${accountId}] health-monitor: restart failed: ${String(err)}`);
         }
       }
     } finally {
@@ -200,4 +241,22 @@ export function startChannelHealthMonitor(deps: ChannelHealthMonitorDeps): Chann
   }
 
   return { stop };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }

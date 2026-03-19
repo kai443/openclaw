@@ -574,4 +574,51 @@ describe("channel-health-monitor", () => {
       monitor.stop();
     });
   });
+
+  describe("staggered restart", () => {
+    it("staggers restarts across multiple unhealthy channels", async () => {
+      const manager = createSnapshotManager({
+        discord: {
+          default: { running: false, enabled: true, configured: true, lastError: "crashed" },
+        },
+        slack: {
+          default: { running: false, enabled: true, configured: true, lastError: "crashed" },
+        },
+        telegram: {
+          default: { running: false, enabled: true, configured: true, lastError: "crashed" },
+        },
+      });
+      const monitor = startDefaultMonitor(manager, {
+        restartStaggerMs: 2_000,
+      });
+      // Advance past grace + check interval to trigger runCheck
+      await vi.advanceTimersByTimeAsync(DEFAULT_CHECK_INTERVAL_MS + 1);
+      // Only the first restart should have happened (no delay for i=0)
+      expect(manager.startChannel).toHaveBeenCalledTimes(1);
+      expect(manager.startChannel).toHaveBeenCalledWith("discord", "default");
+      // Advance enough time for one stagger (delay range is 1-3s with staggerMs=2000)
+      await vi.advanceTimersByTimeAsync(5_000);
+      // After enough time, at least the second restart should have fired
+      expect(manager.startChannel.mock.calls.length).toBeGreaterThanOrEqual(2);
+      // Advance more for the third
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(manager.startChannel).toHaveBeenCalledTimes(3);
+      monitor.stop();
+    });
+
+    it("does not stagger when only one channel needs restart", async () => {
+      const manager = createSnapshotManager({
+        discord: {
+          default: { running: false, enabled: true, configured: true, lastError: "crashed" },
+        },
+      });
+      const monitor = startDefaultMonitor(manager, {
+        restartStaggerMs: 5_000,
+      });
+      await vi.advanceTimersByTimeAsync(DEFAULT_CHECK_INTERVAL_MS + 1);
+      // Should restart immediately without any stagger delay
+      expect(manager.startChannel).toHaveBeenCalledTimes(1);
+      monitor.stop();
+    });
+  });
 });
