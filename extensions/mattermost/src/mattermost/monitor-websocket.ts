@@ -1,3 +1,4 @@
+import { startWsKeepalive, type MinimalWebSocket } from "openclaw/plugin-sdk/mattermost";
 import WebSocket from "ws";
 import type { ChannelAccountSnapshot, RuntimeEnv } from "../runtime-api.js";
 import type { MattermostPost } from "./client.js";
@@ -126,6 +127,8 @@ export function createMattermostConnectOnce(
           reject(error);
         };
 
+        let keepaliveCleanup: { stop(): void } | null = null;
+
         ws.on("open", () => {
           opened = true;
           opts.statusSink?.({
@@ -140,6 +143,15 @@ export function createMattermostConnectOnce(
               data: { token: opts.botToken },
             }),
           );
+
+          // Start ping/pong keepalive to detect silent connection drops.
+          // The real ws.WebSocket supports ping()/pong; terminate on timeout
+          // will emit a "close" event that triggers the reconnect loop.
+          keepaliveCleanup = startWsKeepalive(ws as unknown as MinimalWebSocket, {
+            label: "mattermost-ws",
+            abortSignal: opts.abortSignal,
+            runtime: opts.runtime,
+          });
         });
 
         ws.on("message", async (data) => {
@@ -178,6 +190,8 @@ export function createMattermostConnectOnce(
         });
 
         ws.on("close", (code, reason) => {
+          keepaliveCleanup?.stop();
+          keepaliveCleanup = null;
           const message = reasonToString(reason);
           opts.statusSink?.({
             connected: false,

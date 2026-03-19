@@ -1,6 +1,13 @@
 // Narrow plugin-sdk surface for the bundled mattermost plugin.
 // Keep this list additive and scoped to symbols used under extensions/mattermost.
 
+export { startWsKeepalive } from "../channels/transport/ws-keepalive.js";
+export type {
+  WsKeepaliveOpts,
+  WsKeepaliveCleanup,
+  MinimalWebSocket,
+} from "../channels/transport/ws-keepalive.js";
+
 export { formatInboundFromLabel } from "../auto-reply/envelope.js";
 export type { HistoryEntry } from "../auto-reply/reply/history.js";
 export {

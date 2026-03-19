@@ -11,16 +11,19 @@ class FakeWebSocket implements MattermostWebSocketLike {
   public readonly sent: string[] = [];
   public closeCalls = 0;
   public terminateCalls = 0;
+  public pingCalls = 0;
   private openListeners: Array<() => void> = [];
   private messageListeners: Array<(data: Buffer) => void | Promise<void>> = [];
   private closeListeners: Array<(code: number, reason: Buffer) => void> = [];
   private errorListeners: Array<(err: unknown) => void> = [];
+  private pongListeners: Array<() => void> = [];
 
   on(event: "open", listener: () => void): void;
   on(event: "message", listener: (data: Buffer) => void | Promise<void>): void;
   on(event: "close", listener: (code: number, reason: Buffer) => void): void;
   on(event: "error", listener: (err: unknown) => void): void;
-  on(event: "open" | "message" | "close" | "error", listener: unknown): void {
+  on(event: "pong", listener: () => void): void;
+  on(event: string, listener: unknown): void {
     if (event === "open") {
       this.openListeners.push(listener as () => void);
       return;
@@ -33,11 +36,28 @@ class FakeWebSocket implements MattermostWebSocketLike {
       this.closeListeners.push(listener as (code: number, reason: Buffer) => void);
       return;
     }
+    if (event === "pong") {
+      this.pongListeners.push(listener as () => void);
+      return;
+    }
     this.errorListeners.push(listener as (err: unknown) => void);
+  }
+
+  removeListener(event: string, listener: unknown): void {
+    if (event === "pong") {
+      const idx = this.pongListeners.indexOf(listener as () => void);
+      if (idx >= 0) this.pongListeners.splice(idx, 1);
+      return;
+    }
+    // Other events not needed in tests
   }
 
   send(data: string): void {
     this.sent.push(data);
+  }
+
+  ping(): void {
+    this.pingCalls++;
   }
 
   close(): void {
@@ -46,6 +66,12 @@ class FakeWebSocket implements MattermostWebSocketLike {
 
   terminate(): void {
     this.terminateCalls++;
+  }
+
+  simulatePong(): void {
+    for (const fn of this.pongListeners) {
+      fn();
+    }
   }
 
   emitOpen(): void {
