@@ -596,12 +596,16 @@ describe("channel-health-monitor", () => {
       // Only the first restart should have happened (no delay for i=0)
       expect(manager.startChannel).toHaveBeenCalledTimes(1);
       expect(manager.startChannel).toHaveBeenCalledWith("discord", "default");
-      // Advance enough time for one stagger (delay range is 1-3s with staggerMs=2000)
+      // Advance enough time for one stagger (delay range is 1.5-3s with staggerMs=2000)
       await vi.advanceTimersByTimeAsync(5_000);
-      // After enough time, at least the second restart should have fired
-      expect(manager.startChannel.mock.calls.length).toBeGreaterThanOrEqual(2);
-      // Advance more for the third
-      await vi.advanceTimersByTimeAsync(5_000);
+      // Second restart should have fired (may already be 3rd due to random jitter)
+      expect(manager.startChannel).toHaveBeenCalled();
+      const startCount = vi.mocked(manager.startChannel).mock.calls.length;
+      expect(startCount).toBeGreaterThanOrEqual(2);
+      if (startCount < 3) {
+        // Advance more for the third
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
       expect(manager.startChannel).toHaveBeenCalledTimes(3);
       monitor.stop();
     });

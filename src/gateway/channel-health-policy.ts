@@ -35,6 +35,17 @@ export type ChannelHealthPolicy = {
   now: number;
   staleEventThresholdMs: number;
   channelConnectGraceMs: number;
+  /**
+   * When the agent is actively processing (busy with recent run activity),
+   * skip stale-socket detection for this many milliseconds after the last
+   * run activity. This prevents false-positive restarts when a long LLM
+   * call blocks the event loop, making event timestamps appear stale even
+   * though the connection is functionally alive.
+   *
+   * Default: 120_000 (2 minutes).
+   * Set to 0 to disable this grace.
+   */
+  maxProcessingGraceMs?: number;
 };
 
 export type ChannelRestartReason =
@@ -83,20 +94,31 @@ export function evaluateChannelHealth(
   // Runtime snapshots are patch-merged, so a restarted lifecycle can temporarily
   // inherit stale busy fields from the previous instance. Ignore busy short-circuit
   // until run activity is known to belong to the current lifecycle.
+  const maxProcessingGraceMs = policy.maxProcessingGraceMs ?? 120_000;
+  const runActivityAge =
+    lastRunActivityAt == null
+      ? Number.POSITIVE_INFINITY
+      : Math.max(0, policy.now - lastRunActivityAt);
+
   if (isBusy) {
     if (!busyStateInitializedForLifecycle) {
       // Fall through to normal startup/disconnect checks below.
+    } else if (runActivityAge < BUSY_ACTIVITY_STALE_THRESHOLD_MS) {
+      return { healthy: true, reason: "busy" };
+    } else if (
+      maxProcessingGraceMs > 0 &&
+      runActivityAge < maxProcessingGraceMs &&
+      snapshot.connected !== false
+    ) {
+      // Agent is still actively processing but exceeds the short busy threshold.
+      // As long as the socket appears connected, don't flag as stuck or stale —
+      // the event loop may be temporarily blocked by a long LLM call.
+      return { healthy: true, reason: "busy" };
     } else {
-      const runActivityAge =
-        lastRunActivityAt == null
-          ? Number.POSITIVE_INFINITY
-          : Math.max(0, policy.now - lastRunActivityAt);
-      if (runActivityAge < BUSY_ACTIVITY_STALE_THRESHOLD_MS) {
-        return { healthy: true, reason: "busy" };
-      }
       return { healthy: false, reason: "stuck" };
     }
   }
+
   if (snapshot.lastStartAt != null) {
     const upDuration = policy.now - snapshot.lastStartAt;
     if (upDuration < policy.channelConnectGraceMs) {

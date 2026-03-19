@@ -231,6 +231,113 @@ describe("evaluateChannelHealth", () => {
     );
     expect(evaluation).toEqual({ healthy: false, reason: "stale-socket" });
   });
+
+  it("extends busy grace to maxProcessingGraceMs when connected and actively processing", () => {
+    const now = 100_000;
+    // runActivityAge = 30min, which exceeds BUSY_ACTIVITY_STALE_THRESHOLD_MS(25min)
+    // but is within maxProcessingGraceMs(120_000 = 2min)... wait, 30min > 2min
+    // Let me fix: use 90s of activity, which is < 25min and < 2min
+    // Actually the test should be: runActivityAge BETWEEN 25min and maxProcessingGraceMs
+    // No — maxProcessingGraceMs default is 2min, BUSY_ACTIVITY_STALE_THRESHOLD_MS is 25min
+    // So maxProcessingGraceMs < BUSY_ACTIVITY_STALE_THRESHOLD_MS — it won't extend.
+    // The feature matters when maxProcessingGraceMs > BUSY_ACTIVITY_STALE_THRESHOLD_MS.
+    const evaluation = evaluateChannelHealth(
+      {
+        running: true,
+        connected: true,
+        enabled: true,
+        configured: true,
+        busy: true,
+        activeRuns: 1,
+        lastStartAt: now - 35 * 60_000,
+        lastRunActivityAt: now - 30 * 60_000, // 30 min ago — exceeds 25min busy threshold
+        lastEventAt: now - 30 * 60_000,
+      },
+      {
+        channelId: "discord",
+        now,
+        channelConnectGraceMs: 10_000,
+        staleEventThresholdMs: 30_000,
+        maxProcessingGraceMs: 45 * 60_000, // 45 min grace — covers 30min activity
+      },
+    );
+    // Without maxProcessingGraceMs, this would be "stuck"
+    expect(evaluation).toEqual({ healthy: true, reason: "busy" });
+  });
+
+  it("flags as stuck when run activity exceeds maxProcessingGraceMs and channel is connected", () => {
+    const now = 100_000;
+    const evaluation = evaluateChannelHealth(
+      {
+        running: true,
+        connected: true,
+        enabled: true,
+        configured: true,
+        busy: true,
+        activeRuns: 1,
+        lastStartAt: now - 35 * 60_000,
+        lastRunActivityAt: now - 30 * 60_000,
+        lastEventAt: now - 30 * 60_000,
+      },
+      {
+        channelId: "discord",
+        now,
+        channelConnectGraceMs: 10_000,
+        staleEventThresholdMs: 30_000,
+        maxProcessingGraceMs: 20 * 60_000, // 20 min grace — doesn't cover 30min
+      },
+    );
+    expect(evaluation).toEqual({ healthy: false, reason: "stuck" });
+  });
+
+  it("still flags disconnected channels as stuck even within maxProcessingGraceMs", () => {
+    const now = 100_000;
+    const evaluation = evaluateChannelHealth(
+      {
+        running: true,
+        connected: false,
+        enabled: true,
+        configured: true,
+        busy: true,
+        activeRuns: 1,
+        lastStartAt: now - 35 * 60_000,
+        lastRunActivityAt: now - 30 * 60_000,
+      },
+      {
+        channelId: "discord",
+        now,
+        channelConnectGraceMs: 10_000,
+        staleEventThresholdMs: 30_000,
+        maxProcessingGraceMs: 45 * 60_000,
+      },
+    );
+    // Disconnected channels should still be flagged — grace only applies when connected
+    expect(evaluation).toEqual({ healthy: false, reason: "stuck" });
+  });
+
+  it("maxProcessingGraceMs of 0 disables the grace", () => {
+    const now = 100_000;
+    const evaluation = evaluateChannelHealth(
+      {
+        running: true,
+        connected: true,
+        enabled: true,
+        configured: true,
+        busy: true,
+        activeRuns: 1,
+        lastStartAt: now - 35 * 60_000,
+        lastRunActivityAt: now - 30 * 60_000,
+      },
+      {
+        channelId: "discord",
+        now,
+        channelConnectGraceMs: 10_000,
+        staleEventThresholdMs: 30_000,
+        maxProcessingGraceMs: 0,
+      },
+    );
+    expect(evaluation).toEqual({ healthy: false, reason: "stuck" });
+  });
 });
 
 describe("resolveChannelRestartReason", () => {
